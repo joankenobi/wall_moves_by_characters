@@ -1,8 +1,9 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Side } from './types';
-import mujerPush from './imagenes/mujer push.png';
-import hombrePush from './imagenes/hombre push.png';
+import mujerPush from './imagenes/mujer_push.png';
+import hombrePush from './imagenes/hombre_push.png';
+import { io, Socket } from 'socket.io-client';
 
 const actorleft = "MUJERES";
 const actorright = "HOMBRES";
@@ -16,6 +17,11 @@ const App: React.FC = () => {
   const [timeLeft, setTimeLeft] = useState(60); // Reducido por defecto para pruebas rápidas
   const [isTimerActive, setIsTimerActive] = useState(false);
   const [isTimedMode, setIsTimedMode] = useState(false); // Nuevo: Modo temporizador opcional
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [tiktokUsername, setTiktokUsername] = useState('');
+  const [tiktokInput, setTiktokInput] = useState('');
+  const [isTiktokConnected, setIsTiktokConnected] = useState(false);
+  const [winStats, setWinStats] = useState({ MUJERES: 0, HOMBRES: 0 });
 
   const arenaRef = useRef<HTMLDivElement>(null);
 
@@ -73,6 +79,72 @@ const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [winner, handleIncrement, isTimedMode]);
 
+  // Socket.io connection and TikTok events
+  useEffect(() => {
+    const newSocket = io('http://localhost:3001');
+    setSocket(newSocket);
+
+    newSocket.on('connected', (user) => {
+      setTiktokUsername(user);
+      setIsTiktokConnected(true);
+    });
+
+    newSocket.on('disconnected', () => {
+      setIsTiktokConnected(false);
+      setTiktokUsername('');
+    });
+
+    newSocket.on('updateStats', (stats: { MUJERES: number, HOMBRES: number }) => {
+      setWinStats(stats);
+    });
+
+    newSocket.on('chat', (data: { uniqueId: string, comment: string }) => {
+      const msg = data.comment.toLowerCase();
+      if (msg.includes('mujer')) {
+        handleIncrement(Side.RIGHT);
+      } else if (msg.includes('hombre')) {
+        handleIncrement(Side.LEFT);
+      }
+    });
+
+    newSocket.on('gift', (data: { uniqueId: string, giftName: string, diamondCount: number, repeatCount: number }) => {
+      // Movement based on gift value. 1 diamond = 1 extra push
+      const pulls = Math.max(1, Math.floor(data.diamondCount / 5));
+
+      // Decidimos para qué lado va el regalo (podríamos usar el nombre del regalo o dejarlo aleatorio/basado en el equipo del usuario)
+      // Por simplicidad, si el giftName contiene algo relacionado con girl/boy o lo repartimos.
+      // Pero mejor: regalos mueven el lado que el usuario prefiera? No, usualmente el juego tiene regalos para ambos lados.
+      // Por ahora, moveremos un poco para ambos lados o según el nombre si contiene girl/boy.
+
+      const giftName = data.giftName.toLowerCase();
+      if ( giftName.includes('rose')) {
+        for (let i = 0; i < 10; i++) handleIncrement(Side.RIGHT);
+      } else if (giftName.includes('GG')) {
+        for (let i = 0; i < 10; i++) handleIncrement(Side.LEFT);
+      }
+        // } else {
+      //   // Regalo genérico: movemos según el equipo que "apoye" el usuario si tuviéramos esa info
+      //   // O simplemente movemos el lado con menos puntos para equilibrar
+      //   // O 50/50
+      //   // if (Math.random() > 0.5) {
+      //   //   for (let i = 0; i < pulls; i++) handleIncrement(Side.RIGHT);
+      //   // } else {
+      //   //   for (let i = 0; i < pulls; i++) handleIncrement(Side.LEFT);
+      //   // }
+      // }
+    });
+
+    return () => {
+      newSocket.close();
+    };
+  }, [handleIncrement]);
+
+  const connectToTiktok = () => {
+    if (socket && tiktokInput) {
+      socket.emit('setTargetUser', tiktokInput);
+    }
+  };
+
   useEffect(() => {
     let animationFrameId: number;
     const animate = () => {
@@ -101,6 +173,11 @@ const App: React.FC = () => {
   const handleWin = (result: Side | 'TIE') => {
     setWinner(result);
     setIsTimerActive(false);
+
+    // Register win on server if not a tie
+    if (result !== 'TIE' && socket) {
+      socket.emit('registerWin', result);
+    }
 
     // Reproducir sonido de ganador
     const victorySound = new Audio('https://assets.mixkit.co/active_storage/sfx/2044/2044-preview.mp3');
@@ -140,12 +217,35 @@ const App: React.FC = () => {
   return (
     <div className="relative w-full h-full bg-black flex flex-col items-center overflow-hidden font-sans select-none touch-none">
 
-      {/* 1. SECCIÓN SUPERIOR: Marcadores */}
+      {/* 1. SECCIÓN SUPERIOR: Marcadores y TikTok Connection */}
       <div className="w-full pt-6 pb-2 flex flex-col items-center z-50 bg-gradient-to-b from-black/90 to-transparent">
+
+        {/* TikTok Bar */}
+        <div className="w-full max-w-md px-4 mb-4 flex gap-2">
+          <input
+            type="text"
+            value={tiktokInput}
+            onChange={(e) => setTiktokInput(e.target.value)}
+            placeholder="TikTok Username"
+            className="flex-1 bg-zinc-800 border border-white/10 rounded-lg px-3 py-1 text-xs text-white focus:outline-none focus:border-cyan-500 transition-colors"
+          />
+          <button
+            onClick={connectToTiktok}
+            className={`px-4 py-1 rounded-lg text-[10px] font-black uppercase transition-all ${isTiktokConnected ? 'bg-emerald-600 text-white' : 'bg-cyan-600 text-white shadow-[0_0_10px_rgba(8,145,178,0.5)]'
+              }`}
+          >
+            {isTiktokConnected ? 'CONECTADO' : 'CONECTAR'}
+          </button>
+        </div>
+
         <div className="flex justify-between w-[95%] max-w-md gap-2 mb-2">
           <div className="flex-1 bg-blue-600/90 border border-white/20 p-2 rounded-xl shadow-lg">
             <p className="text-[15px] text-blue-100 font-black uppercase text-center">{actorleft}</p>
             <p className="text-2xl xs:text-3xl font-black text-white text-center leading-none">{count1}</p>
+            <div className="mt-1 pt-1 border-t border-white/10 flex justify-center gap-1">
+              <span className="text-[8px] text-blue-200 uppercase font-bold">Victorias:</span>
+              <span className="text-[10px] text-white font-black">{winStats.MUJERES}</span>
+            </div>
           </div>
 
           <div className="flex flex-col justify-center items-center px-2 min-w-[90px]">
@@ -163,6 +263,10 @@ const App: React.FC = () => {
           <div className="flex-1 bg-red-600/90 border border-white/20 p-2 rounded-xl shadow-lg">
             <p className="text-[15px] text-red-100 font-black uppercase text-center">{actorright}</p>
             <p className="text-2xl xs:text-3xl font-black text-white text-center leading-none">{count2}</p>
+            <div className="mt-1 pt-1 border-t border-white/10 flex justify-center gap-1">
+              <span className="text-[8px] text-red-200 uppercase font-bold">Victorias:</span>
+              <span className="text-[10px] text-white font-black">{winStats.HOMBRES}</span>
+            </div>
           </div>
         </div>
 
